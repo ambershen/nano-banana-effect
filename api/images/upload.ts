@@ -100,14 +100,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       throw new Error('Invalid image format or corrupted image');
     }
     
-    // Resize if too large (max 2048px on longest side)
+    // Resize if too large (max 2048px on longest side) while preserving the original format
     if (metadata.width && metadata.height) {
       const maxDimension = Math.max(metadata.width, metadata.height);
       if (maxDimension > 2048) {
-        processedBuffer = await sharp(file.buffer)
-          .resize(2048, 2048, { fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 85 })
-          .toBuffer();
+        const ext = path.extname(originalFilename).toLowerCase();
+        const pipeline = sharp(file.buffer).resize(2048, 2048, { fit: 'inside', withoutEnlargement: true });
+        if (ext === '.png') {
+          processedBuffer = await pipeline.png({ compressionLevel: 9 }).toBuffer();
+        } else if (ext === '.webp') {
+          processedBuffer = await pipeline.webp({ quality: 85 }).toBuffer();
+        } else {
+          processedBuffer = await pipeline.jpeg({ quality: 85 }).toBuffer();
+        }
       }
     }
     

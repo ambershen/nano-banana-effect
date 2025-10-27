@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { promises as fs } from 'fs';
+import { createReadStream } from 'fs';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { fileURLToPath } from 'url';
 
@@ -127,14 +128,19 @@ router.post('/upload', upload.single('image'), async (req: Request, res: Respons
       throw new Error('Invalid image format or corrupted image');
     }
     
-    // Resize if too large (max 2048px on longest side)
+    // Resize if too large (max 2048px on longest side) while preserving original format
     if (metadata.width && metadata.height) {
       const maxDimension = Math.max(metadata.width, metadata.height);
       if (maxDimension > 2048) {
-        processedBuffer = await sharp(req.file.buffer)
-          .resize(2048, 2048, { fit: 'inside', withoutEnlargement: true })
-          .jpeg({ quality: 85 })
-          .toBuffer();
+        const originalExt = path.extname(originalFilename).toLowerCase();
+        const pipeline = sharp(req.file.buffer).resize(2048, 2048, { fit: 'inside', withoutEnlargement: true });
+        if (originalExt === '.png') {
+          processedBuffer = await pipeline.png({ compressionLevel: 9 }).toBuffer();
+        } else if (originalExt === '.webp') {
+          processedBuffer = await pipeline.webp({ quality: 85 }).toBuffer();
+        } else {
+          processedBuffer = await pipeline.jpeg({ quality: 85 }).toBuffer();
+        }
       }
     }
     
@@ -249,26 +255,43 @@ router.get('/status/:jobId', (req: Request, res: Response) => {
 router.get('/file/:filename', async (req: Request, res: Response) => {
   try {
     const { filename } = req.params;
-    const filepath = path.join(process.cwd(), 'uploads', filename);
-    
-    // Check if file exists
-    await fs.access(filepath);
-    
-    // Set appropriate headers
-    const ext = path.extname(filename).toLowerCase();
+    const uploadsDir = path.join(process.cwd(), 'uploads');
+    const requested = path.basename(filename); // prevent path separators
+    const resolvedPath = path.resolve(uploadsDir, requested);
+    const basePath = path.resolve(uploadsDir);
+
+    // Ensure resolved path is within uploads directory
+    if (!resolvedPath.startsWith(basePath + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Invalid filename' });
+    }
+
+    // Allow only specific extensions
+    const ext = path.extname(requested).toLowerCase();
     const mimeTypes: { [key: string]: string } = {
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',
       '.png': 'image/png',
       '.webp': 'image/webp'
     };
-    
-    res.setHeader('Content-Type', mimeTypes[ext] || 'application/octet-stream');
+    const contentType = mimeTypes[ext];
+    if (!contentType) {
+      return res.status(400).json({ success: false, error: 'Unsupported file type' });
+    }
+
+    // Check existence
+    await fs.access(resolvedPath);
+
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=31536000'); // 1 year cache
-    
-    // Stream the file
-    const fileBuffer = await fs.readFile(filepath);
-    res.send(fileBuffer);
+
+    // Stream file
+    const stream = createReadStream(resolvedPath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(404).json({ success: false, error: 'File not found' });
+      }
+    });
+    stream.pipe(res);
   } catch (error) {
     res.status(404).json({
       success: false,
@@ -319,7 +342,8 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
     // Read and prepare image for Gemini
     const imageBuffer = await fs.readFile(originalPath);
     const base64Image = imageBuffer.toString('base64');
-    const mimeType = originalFile.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const lower = originalFile.toLowerCase();
+    const mimeType = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
     
     job.progress = 30;
     processingJobs.set(jobId, job);
@@ -347,13 +371,13 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
     const apiCallStart = Date.now();
     
     const result = await model.generateContent([
+      { text: prompt },
       {
         inlineData: {
           data: base64Image,
-          mimeType: mimeType
+          mimeType
         }
-      },
-      prompt
+      }
     ]);
     
     const apiCallDuration = Date.now() - apiCallStart;
@@ -429,6 +453,7 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             })
             .sharpen(1 + intensity * 2)
             .gamma(1.1 + (intensity * 0.3))
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         case 'artistic_style':
@@ -442,6 +467,7 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             .sharpen(0.8 + intensity * 1.5)
             .gamma(1.2 + (intensity * 0.4))
             .linear(1.2 + (intensity * 0.3), -(128 * (1.2 + intensity * 0.3)) + 128)
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         case 'aging':
@@ -453,12 +479,14 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             .gamma(1.3 + (intensity * 0.3))
             .linear(0.9 - (intensity * 0.1), 10 + (intensity * 20))
             .sharpen(0.5 + intensity * 0.5)
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         default:
           processedBuffer = await sharp(imageBuffer)
             .modulate({ brightness: 1.1, saturation: 1.2 })
             .sharpen()
+            .jpeg({ quality: 90 })
             .toBuffer();
       }
     }
