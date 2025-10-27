@@ -155,7 +155,8 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
     // Read and prepare image for Gemini
     const imageBuffer = await fs.readFile(originalPath);
     const base64Image = imageBuffer.toString('base64');
-    const mimeType = originalFile.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const lower = originalFile.toLowerCase();
+    const mimeType = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
     
     job.progress = 30;
     processingJobs.set(jobId, job);
@@ -183,13 +184,13 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
     const apiCallStart = Date.now();
     
     const result = await model.generateContent([
+      { text: prompt },
       {
         inlineData: {
           data: base64Image,
-          mimeType: mimeType
+          mimeType
         }
-      },
-      prompt
+      }
     ]);
     
     const apiCallDuration = Date.now() - apiCallStart;
@@ -265,6 +266,7 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             })
             .sharpen(1 + intensity * 2)
             .gamma(1.1 + (intensity * 0.3))
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         case 'artistic_style':
@@ -278,6 +280,7 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             .sharpen(0.8 + intensity * 1.5)
             .gamma(1.2 + (intensity * 0.4))
             .linear(1.2 + (intensity * 0.3), -(128 * (1.2 + intensity * 0.3)) + 128)
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         case 'aging':
@@ -289,12 +292,14 @@ async function processImageWithAI(jobId: string, imageId: string, effectType: st
             .gamma(1.3 + (intensity * 0.3))
             .linear(0.9 - (intensity * 0.1), 10 + (intensity * 20))
             .sharpen(0.5 + intensity * 0.5)
+            .jpeg({ quality: 90 })
             .toBuffer();
           break;
         default:
           processedBuffer = await sharp(imageBuffer)
             .modulate({ brightness: 1.1, saturation: 1.2 })
             .sharpen()
+            .jpeg({ quality: 90 })
             .toBuffer();
       }
     }

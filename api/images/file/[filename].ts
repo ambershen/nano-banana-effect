@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { promises as fs } from 'fs';
+import { createReadStream } from 'fs';
 import path from 'path';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -27,7 +28,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     
     // For Vercel, files are stored in /tmp directory
-    const filepath = path.join('/tmp', filename);
+    const baseDir = '/tmp';
+    const requested = path.basename(filename); // strip any path components
+    const filepath = path.resolve(baseDir, requested);
+    const basePath = path.resolve(baseDir);
+
+    // Ensure the file is within allowed directory
+    if (!filepath.startsWith(basePath + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Invalid filename' });
+    }
     
     // Check if file exists
     try {
@@ -52,8 +61,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.setHeader('Cache-Control', 'public, max-age=31536000'); // 1 year cache
     
     // Stream the file
-    const fileBuffer = await fs.readFile(filepath);
-    res.send(fileBuffer);
+    const stream = createReadStream(filepath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(404).json({ success: false, error: 'File not found' });
+      }
+    });
+    stream.pipe(res);
   } catch (error) {
     console.error('File serving error:', error);
     res.status(500).json({
